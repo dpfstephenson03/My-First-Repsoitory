@@ -3,7 +3,6 @@
 
 # diagnostic_info.R
 # Run this on BOTH desktop (working) and laptop (broken)
-
 library(rlang)
 
 # Function to safely get package info
@@ -50,20 +49,34 @@ print(dep_df)
 cat("\n=== R SESSION INFO ===\n")
 print(sessionInfo())
 
-# Save to file for comparison
+# Save to file for comparison - create filename first
 output_file <- paste0("diagnostic_", Sys.info()["nodename"], "_", Sys.Date(), ".txt")
-sink(output_file)
-cat("=== MAIN PACKAGES ===\n")
-print(main_df)
-cat("\n=== HTTP PACKAGES ===\n")
-print(http_df)
-cat("\n=== ALL DEPENDENCIES ===\n")
-print(dep_df)
-cat("\n=== R SESSION INFO ===\n")
-print(sessionInfo())
-sink()
+cat("\nAttempting to save to:", output_file, "\n")
 
-cat("\nDiagnostic info saved to:", output_file, "\n")
+# Try to save with better error handling
+save_success <- tryCatch({
+  sink(output_file)
+  cat("=== MAIN PACKAGES ===\n")
+  print(main_df)
+  cat("\n=== HTTP PACKAGES ===\n")
+  print(http_df)
+  cat("\n=== ALL DEPENDENCIES ===\n")
+  print(dep_df)
+  cat("\n=== R SESSION INFO ===\n")
+  print(sessionInfo())
+  sink()
+  TRUE
+}, error = function(e) {
+  if (sink.number() > 0) sink()  # Only close if there's an active sink
+  cat("\nError saving file:", conditionMessage(e), "\n")
+  FALSE
+})
+
+if (save_success) {
+  cat("✓ Diagnostic info saved successfully!\n")
+} else {
+  cat("✗ Failed to save diagnostic info\n")
+}
 
 ##Step 2: Compare the Outputs
 ##Run this comparison script after you have both diagnostic files:
