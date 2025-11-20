@@ -1,0 +1,158 @@
+# --------------------------------------------------------------
+# app.R – Shiny app that opens an existing Ragnar store (v0.2.1)
+# --------------------------------------------------------------
+library("shiny")
+library("bslib")
+library("shinychat")   # chat_ui() + chat_append_message() / chat_append()
+library("ellmer")      # Claude (Anthropic)
+library("ragnar")
+library("readr")       # read_file()
+library("rlang")       # abort()
+library("glue")
+
+# --------------------------------------------------------------
+# UI -----------------------------------------------------------
+# --------------------------------------------------------------
+ui <- bslib::page_fillable(
+  theme = bslib::bs_theme(
+    bootswatch = "darkly",
+    bg = "#1a1a1a",
+    fg = "#e0e0e0",
+    primary = "#3498db",
+    base_font = bslib::font_google("Inter")
+  ),
+  chat_ui(id = "chat", messages = "What's the craic?"),
+  fillable_mobile = TRUE
+)
+
+# --------------------------------------------------------------
+# Helper – open an existing Ragnar store (v0.2.x) ----------------
+# --------------------------------------------------------------
+open_ragnar_store <- function(path, create_if_missing = FALSE) {
+  # 1️⃣  Does the file exist?
+  if (!file.exists(path)) {
+    if (isTRUE(create_if_missing)) {
+      message(glue("Ragnar store not found – creating an empty store at '{path}'."))
+      return(
+        ragnar::ragnar_store_create(
+          location  = path,
+          embed     = NULL,   # empty store
+          overwrite = FALSE
+        )
+      )
+    } else {
+      abort(glue(
+        "Ragnar store not found at '{path}'.\n",
+        "Make sure the file exists, or set `create_if_missing = TRUE` to ",
+        "initialise an empty store."
+      ))
+    }
+  }
+  
+  # 2️⃣  In ragnar 0.2.1 the only function that *opens* a store is
+  #     ragnar_store_connect().  It has no `overwrite` argument in this
+  #     version, but newer releases do – we add it only when it exists.
+  fml <- formals(ragnar::ragnar_store_connect)
+  
+  if ("overwrite" %in% names(fml)) {
+    ragnar::ragnar_store_connect(location = path, overwrite = FALSE)
+  } else {
+    ragnar::ragnar_store_connect(location = path)
+  }
+}
+
+# --------------------------------------------------------------
+# SERVER -------------------------------------------------------
+# --------------------------------------------------------------
+server <- function(input, output, session) {
+  
+  # ----------------------------------------------------------
+  # 1️⃣  Open the existing vector store (no re‑embedding)
+  # ----------------------------------------------------------
+  store_path <- "psychology_papers.ragnar.duckdb"
+  store <- open_ragnar_store(store_path, create_if_missing = FALSE)
+  
+  # ----------------------------------------------------------
+  # 2️⃣  Initialise Claude chat (version‑aware)
+  # ----------------------------------------------------------
+  base_prompt <- readr::read_file("Prompt_Expert_Coder.md")
+  
+  ellmer_has_new_args <- function() {
+    fml <- formals(ellmer::chat_anthropic)
+    all(c("temperature", "max_tokens") %in% names(fml))
+  }
+  
+  if (ellmer_has_new_args()) {
+    ## NEW ellmer (≥ 0.3.0)
+    chat <- ellmer::chat_anthropic(
+      system_prompt = base_prompt,
+      temperature    = 0.2,
+      max_tokens     = 1024
+    )
+  } else {
+    ## OLD ellmer (< 0.3.0) – we cannot set temperature / max_tokens
+    chat <- ellmer::chat_anthropic(system_prompt = base_prompt)
+    
+    if (inherits(chat, "EllmerChat")) {
+      chat$temperature(0.2)
+      chat$max_tokens(1024)
+    } else {
+      message("Legacy ellmer – temperature/max_tokens cannot be set.")
+    }
+  }
+  
+  # ----------------------------------------------------------
+  # 3️⃣  Register the retrieval tool (Claude can call store$search())
+  # ----------------------------------------------------------
+  ragnar_register_tool_retrieve(
+    chat,
+    store,
+    top_k = 5
+  )
+  
+  # ----------------------------------------------------------
+  # 4️⃣  Reactive handling of user input
+  # ----------------------------------------------------------
+  observeEvent(input$chat_user_input, {
+    user_q <- input$chat_user_input
+    
+    ## ----------------------------------------------------------------
+    ## 4a – Streaming (if the chat object supports it)
+    ## ----------------------------------------------------------------
+    if (inherits(chat, "EllmerChat") && 
+        exists("stream_async", where = chat, inherits = FALSE)) {
+      # Returns a future that resolves to a character string
+      stream <- chat$stream_async(user_q)
+      
+      # chat_append takes the response directly (not in a list)
+      shinychat::chat_append("chat", stream)
+      
+    } else {
+      ## ----------------------------------------------------------------
+      ## 4b – Synchronous completion (older API)
+      ## ----------------------------------------------------------------
+      resp <- chat$chat(user_q)   # use chat() instead of complete()
+      
+      # chat_append takes the response directly (not in a list)
+      shinychat::chat_append("chat", resp)
+    }
+  }, ignoreInit = TRUE)   # ignore the initial NULL value
+  
+  # ----------------------------------------------------------
+  # 5️⃣  Clean‑up – close the DuckDB connection when the session ends
+  # ----------------------------------------------------------
+  session$onSessionEnded(function() {
+    # Try different methods to close the store depending on ragnar version
+    tryCatch({
+      # For ragnar 0.2.1, the store object has a conn property
+      if (!is.null(store$conn)) {
+        DBI::dbDisconnect(store$conn, shutdown = TRUE)
+      }
+    }, error = function(e) {
+      message("Could not close store connection: ", e$message)
+    })
+  })
+}
+
+# --------------------------------------------------------------
+shinyApp(ui, server)
