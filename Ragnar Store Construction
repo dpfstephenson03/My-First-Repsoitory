@@ -1,0 +1,62 @@
+# --------------------------------------------------------------
+# build_store.R  –  one‑time index creation
+# --------------------------------------------------------------
+library(ragnar)
+library(tidyverse)   # for readr::read_file()
+library(purrr)
+
+# ---- Settings ------------------------------------------------
+content_folder  <- "content_for_analysis"
+store_path      <- "psychology_papers.ragnar.duckdb"
+embed_fun       <- embed_ollama(model = "nomic-embed-text")   # returns a function
+target_size     <- 1500    # characters – fits most embed models
+target_overlap  <- 0.12    # 12 % overlap
+
+# ---- Helper to create/open the store -------------------------
+if (file.exists(store_path)) {
+  store <- ragnar::ragnar_store_create(location = store_path, embed = NULL, overwrite = FALSE)   # just open                                                                                                    existing db
+} else {
+  store <- ragnar::ragnar_store_create(
+    location = store_path,
+    embed    = embed_fun,
+    overwrite = FALSE   # safety – we are creating it fresh here
+  )
+}
+
+# ---- Find all files -------------------------------------------
+all_files <- list.files(
+  path    = content_folder,
+  pattern = "\\.(pdf|html?)$",
+  full.names = TRUE,
+  ignore.case = TRUE
+)
+
+# ---- Chunking function ----------------------------------------
+chunk_text <- function(txt,
+                       size = target_size,
+                       overlap = target_overlap) {
+  # same logic that `markdown_chunk()` uses internally
+  step <- as.integer(size * (1 - overlap))
+  if (step <= 0) stop("Overlap too large for given size.")
+  starts <- seq(1, max(1, nchar(txt) - size + 1), by = step)
+  lapply(starts, function(st) substr(txt, st, st + size - 1))
+}
+
+# ---- Process each file ----------------------------------------
+for (path in all_files) {
+  # Convert PDF / HTML to markdown (ragnar helper)
+  md <- read_as_markdown(path)
+  
+  # Chunk it
+  chunks <- chunk_text(md)
+  
+  # Insert – each element becomes a row with an auto‑generated ID
+  ragnar_store_insert(store, chunks)
+}
+
+# ---- Build the ANN index (once) -------------------------------
+ragnar_store_build_index(store)
+
+# ---- Close the connection before exiting -----------------------
+store$close()
+cat("✅ Store built and saved to", store_path, "\n")
