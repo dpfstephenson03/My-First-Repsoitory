@@ -1,0 +1,215 @@
+##Step 1: Gather Information from Both Machines
+##Create a diagnostic script to run on both machines:
+
+# diagnostic_info.R
+# Run this on BOTH desktop (working) and laptop (broken)
+
+library(rlang)
+
+# Function to safely get package info
+get_pkg_info <- function(pkg_name) {
+  tryCatch({
+    list(
+      package = pkg_name,
+      version = as.character(packageVersion(pkg_name)),
+      path = find.package(pkg_name),
+      loaded = pkg_name %in% loadedNamespaces()
+    )
+  }, error = function(e) {
+    list(package = pkg_name, version = "NOT INSTALLED", path = NA, loaded = FALSE)
+  })
+}
+
+# Main packages
+main_pkgs <- c("ellmer", "ragnar", "shinychat", "shiny", "bslib")
+
+# Get their dependencies
+cat("=== MAIN PACKAGES ===\n")
+main_info <- lapply(main_pkgs, get_pkg_info)
+main_df <- do.call(rbind, lapply(main_info, as.data.frame))
+print(main_df)
+
+# Get HTTP-related dependencies
+cat("\n=== HTTP PACKAGES ===\n")
+http_pkgs <- c("httr", "httr2", "curl", "jsonlite")
+http_info <- lapply(http_pkgs, get_pkg_info)
+http_df <- do.call(rbind, lapply(http_info, as.data.frame))
+print(http_df)
+
+# Get all dependencies of main packages
+cat("\n=== ALL DEPENDENCIES ===\n")
+all_deps <- unique(unlist(
+  tools::package_dependencies(main_pkgs, recursive = TRUE)
+))
+dep_info <- lapply(all_deps, get_pkg_info)
+dep_df <- do.call(rbind, lapply(dep_info, as.data.frame))
+dep_df <- dep_df[order(dep_df$package), ]
+print(dep_df)
+
+# R version info
+cat("\n=== R SESSION INFO ===\n")
+print(sessionInfo())
+
+# Save to file for comparison
+output_file <- paste0("diagnostic_", Sys.info()["nodename"], "_", Sys.Date(), ".txt")
+sink(output_file)
+cat("=== MAIN PACKAGES ===\n")
+print(main_df)
+cat("\n=== HTTP PACKAGES ===\n")
+print(http_df)
+cat("\n=== ALL DEPENDENCIES ===\n")
+print(dep_df)
+cat("\n=== R SESSION INFO ===\n")
+print(sessionInfo())
+sink()
+
+cat("\nDiagnostic info saved to:", output_file, "\n")
+
+##Step 2: Compare the Outputs
+##Run this comparison script after you have both diagnostic files:
+
+# compare_diagnostics.R
+# Compare the two machines' package versions
+
+desktop_file <- "diagnostic_desktop_2024-XX-XX.txt"  # Update filename
+laptop_file <- "diagnostic_laptop_2024-XX-XX.txt"    # Update filename
+
+# Or do manual comparison of the printed output
+# Look especially for:
+# 1. Different versions of ellmer, ragnar, shinychat
+# 2. Different versions of httr vs httr2
+# 3. Missing packages on laptop
+# 4. Different curl versions
+
+##Step 3: What Error Are You Getting?
+##To better target the issue, please run your app on the laptop and share:
+
+# Run your app with error catching
+tryCatch({
+  source("app.R")
+}, error = function(e) {
+  cat("=== ERROR DETAILS ===\n")
+  print(e)
+  cat("\n=== TRACEBACK ===\n")
+  print(traceback())
+  cat("\n=== SESSION INFO ===\n")
+  print(sessionInfo())
+})
+
+##Step 4: Common Fixes (Try in Order)
+##Fix 1: Reinstall the Main Three Packages on Laptop
+
+# On the laptop, remove and reinstall with dependencies
+remove.packages(c("ellmer", "ragnar", "shinychat"))
+
+# Restart R session, then:
+install.packages(c("ellmer", "ragnar", "shinychat"), 
+                 dependencies = TRUE,
+                 type = "both")  # Gets binary if available
+
+##Fix 2: Match Versions from Desktop to Laptop
+##After running diagnostics, if desktop has different versions:
+
+# On laptop - install specific versions that work on desktop
+# Replace X.Y.Z with actual versions from your desktop
+
+# Option A: If packages are on CRAN
+install.packages("remotes")
+remotes::install_version("ellmer", version = "X.Y.Z")
+remotes::install_version("ragnar", version = "X.Y.Z")
+remotes::install_version("shinychat", version = "X.Y.Z")
+
+# Option B: If from GitHub (check where they're actually from)
+remotes::install_github("hadley/ellmer@vX.Y.Z")
+remotes::install_github("owner/ragnar@vX.Y.Z")
+remotes::install_github("owner/shinychat@vX.Y.Z")
+
+##Fix 3: Check HTTP Package Conflicts:
+
+# If one machine has httr and the other has httr2, or both
+# Remove the one not being used
+if ("httr" %in% installed.packages()[,1] && 
+    "httr2" %in% installed.packages()[,1]) {
+  cat("Both httr and httr2 installed - potential conflict\n")
+  
+  # Check which ellmer actually needs
+  tools::package_dependencies("ellmer", which = "Imports")
+}
+
+Fix 4: Nuclear Option - Fresh Environment:
+
+# On laptop only - create a clean library for this project
+# This ensures no package conflicts
+
+# Create project-specific library
+dir.create("renv_lib", showWarnings = FALSE)
+.libPaths(c("renv_lib", .libPaths()))
+
+# Install everything fresh
+install.packages(c("shiny", "bslib", "shinychat", "ellmer", 
+                   "ragnar", "readr", "rlang", "glue"),
+                 dependencies = TRUE)
+
+##Fix 5: Use renv for Reproducibility:
+
+# On desktop (working machine)
+install.packages("renv")
+renv::init()  # Creates renv.lock with exact versions
+
+# This creates a renv.lock file
+# Copy this file to laptop, then:
+
+# On laptop
+install.packages("renv")
+renv::restore()  # Installs exact versions from desktop
+
+##Step 5: Specific Things to Check
+##Based on your code, check these specific issues:
+
+# Check if ragnar_register_tool_retrieve exists
+"ragnar_register_tool_retrieve" %in% getNamespaceExports("ragnar")
+
+# Check ellmer chat object structure
+library(ellmer)
+chat <- chat_anthropic(system_prompt = "test")
+print(class(chat))
+print(names(chat))
+
+# Check if the store file exists
+file.exists("psychology_papers.ragnar.duckdb")
+
+# Check DuckDB
+packageVersion("duckdb")
+library(DBI)
+
+##Step 6: Create a Minimal Reproducible Example
+##To isolate the issue, create a minimal test on the laptop:
+
+# minimal_test.R
+library(ellmer)
+library(ragnar)
+library(shinychat)
+
+cat("1. Testing ellmer...\n")
+tryCatch({
+  chat <- chat_anthropic(system_prompt = "You are helpful")
+  cat("✓ ellmer works\n")
+}, error = function(e) cat("✗ ellmer error:", e$message, "\n"))
+
+cat("\n2. Testing ragnar...\n")
+tryCatch({
+  # Try to create a simple store
+  test_store <- ragnar_store_create(
+    location = "test.ragnar.duckdb",
+    embed = NULL,
+    overwrite = TRUE
+  )
+  cat("✓ ragnar works\n")
+  unlink("test.ragnar.duckdb")
+}, error = function(e) cat("✗ ragnar error:", e$message, "\n"))
+
+cat("\n3. Testing shinychat...\n")
+tryCatch({
+  ui <- shiny::fluidPage(chat_ui("test"))
+  cat("✓ shinychat works\n")
+}, error = function(e) cat("✗ shinychat error:", e$message, "\n"))
